@@ -1,0 +1,323 @@
+<!doctype html>
+<html lang="id">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Kasirku</title>
+<style>
+body{font-family:system-ui,sans-serif;margin:0;background:#f4f1ea;color:#22201c;padding:0 12px 90px}
+h1{font-size:20px}h2{font-size:16px;margin:18px 0 8px}
+.card{background:#fff;border:1px solid #ddd6c8;border-radius:12px;padding:12px;margin-bottom:8px}
+.row{display:flex;justify-content:space-between;align-items:center;gap:8px}
+small{color:#6b655a}
+button,.btn{background:#2f6b4f;color:#fff;border:0;border-radius:8px;padding:10px 14px;font-size:14px;display:inline-block}
+button.alt{background:#77705f}button.red{background:#b23b2a}
+label{display:block;font-size:13px;margin-top:8px;color:#55503f}
+input,select,textarea{width:100%;box-sizing:border-box;padding:10px;margin-top:3px;border:1px solid #c9c2b2;border-radius:8px;font-size:16px;background:#fff}
+img{max-width:100%;border-radius:8px;margin-top:6px}
+nav{position:fixed;bottom:0;left:0;right:0;display:flex;background:#fff;border-top:1px solid #ddd}
+nav button{flex:1;background:none;color:#22201c;border-radius:0;padding:16px 4px}
+nav button.on{color:#2f6b4f;font-weight:bold}
+</style>
+</head>
+<body>
+<h1>Kasirku</h1>
+<main id="isi"></main>
+<nav>
+  <button data-t="kasir">Kasir</button>
+  <button data-t="riwayat">Riwayat</button>
+  <button data-t="laporan">Laporan</button>
+  <button data-t="lainnya">Lainnya</button>
+</nav>
+<script>
+const JENIS = {sewa:'Sewa outdoor', tiket:'War tiket', porter:'Sewa porter', trip:'Private trip'};
+const $ = s => document.querySelector(s);
+const esc = s => String(s ?? '').replace(/[&<>"']/g, c => '&#' + c.charCodeAt(0) + ';');
+const rp = n => 'Rp' + Math.round(n || 0).toLocaleString('id-ID');
+const hariIni = () => new Date(Date.now() - new Date().getTimezoneOffset() * 60000).toISOString().slice(0, 10);
+let data = {produk: [], pesanan: [], tabungPct: 20};
+let db, tab = 'kasir', buka = null, draf = baru('sewa');
+
+function baru(jenis){ return {jenis, nama:'', wa:'', mulai:hariIni(), selesai:hariIni(), items:{}, orang:1, harga:'', include:'', kru:[{nama:'', fee:''}], biaya:'', jaminan:'', sebelum:'', fotoAmbil:'', dp:'', cara:'Tunai'}; }
+
+// pembagian uang satu pesanan
+function bagi(o){
+  const basis = tagihan(o), biaya = o.biaya || 0, pct = o.tabungPct ?? data.tabungPct, orang = {};
+  const beri = (n, v) => { if (v) orang[n] = (orang[n] || 0) + v; };
+  if (o.jenis === 'sewa') {
+    const net = Math.max(0, basis - biaya);
+    const denda = o.dendaKe && o.status !== 'Batal' ? Math.min(o.denda || 0, net) : 0;
+    const tabung = Math.round((net - denda) * pct / 100), jatah = net - denda - tabung;
+    const bobot = o.items.reduce((a, i) => a + i.harga * i.qty, 0);
+    let terbagi = 0;
+    o.items.forEach((i, x) => {
+      const v = x === o.items.length - 1 ? jatah - terbagi : Math.floor(jatah * i.harga * i.qty / bobot);
+      terbagi += v; beri(i.pemilik || 'Tanpa nama pemilik', v);
+    });
+    beri(o.dendaKe, denda);
+    return {biaya, fee:0, pemilik:jatah + denda, tabung, kas:Math.min(0, basis - biaya), orang};
+  }
+  if (o.status !== 'Batal') (o.kru || []).forEach(k => beri(k.nama.trim() || 'Tanpa nama tim', Number(k.fee) || 0));
+  const fee = Object.values(orang).reduce((a, v) => a + v, 0), lebih = basis - biaya - fee;
+  const tabung = Math.max(0, Math.round(lebih * pct / 100));
+  return {biaya, fee, pemilik:0, tabung, kas:lebih - tabung, orang};
+}
+const beres = o => o.status === 'Batal' ? dibayar(o) > 0 : (o.status === 'Selesai' || o.status === 'Kembali') && sisa(o) <= 0;
+const baris = (t, v) => `<div class="card row"><span>${t}</span><b>${v}</b></div>`;
+function rincian(o){
+  const b = bagi(o);
+  return '<h2>Pembagian uang</h2>' + (beres(o) ? '' : '<small>Perkiraan. Dibagikan setelah selesai dan lunas.</small>')
+    + baris('Biaya operasional', rp(b.biaya)) + Object.entries(b.orang).map(([n, v]) => baris((o.jenis === 'sewa' ? 'Pemilik: ' : 'Fee: ') + esc(n), rp(v))).join('')
+    + baris('Tabungan', rp(b.tabung)) + (o.jenis === 'sewa' && !b.kas ? '' : baris(b.kas < 0 ? 'Rugi / kurang' : 'Kas usaha', rp(b.kas)));
+}
+const barisKru = kru => '<h2>Tim & fee</h2>' + kru.map((k, i) => `<div class="card"><label>Nama<input data-kru="${i}" data-k="nama" value="${esc(k.nama)}"></label>
+  <label>Fee (Rp)<input data-kru="${i}" data-k="fee" type="number" min="0" inputmode="numeric" value="${esc(k.fee)}"></label>
+  <p><button class="red" data-a="kurangKru" data-id="${i}">Hapus orang ini</button></p></div>`).join('') + '<button class="alt" data-a="tambahKru">+ Tambah orang</button>';
+
+// pesan WhatsApp (tanpa server: membuka chat dengan teks terisi)
+const USAHA = 'Kasirku';
+const nomorWa = v => { let n = String(v || '').replace(/\D/g, ''); if (n.startsWith('0')) n = '62' + n.slice(1); else if (n.startsWith('8')) n = '62' + n; return n.length >= 10 ? n : ''; };
+const tgl = t => new Date(t + 'T00:00:00').toLocaleDateString('id-ID', {day:'numeric', month:'long', year:'numeric'});
+function pesanWa(o, macam){
+  const sewa = o.jenis === 'sewa', kurang = Math.max(0, sisa(o));
+  const uang = kurang ? 'Sisa tagihan: ' + rp(kurang) : 'Status pembayaran: LUNAS';
+  const isi = sewa ? o.items.map(i => `- ${i.qty}x ${i.nama} (${rp(i.harga)}/hari)`) : [`- ${JENIS[o.jenis]}, ${o.orang} orang`, ...(o.include ? ['Termasuk: ' + o.include] : [])];
+  const jadwal = [`${sewa ? 'Ambil' : 'Berangkat / acara'}: ${tgl(o.mulai)}`, `${sewa ? 'Kembali' : 'Selesai'}: ${tgl(o.selesai)}`];
+  let baris;
+  if (macam === 'nota') baris = [`*NOTA ${USAHA}*`, `No: ${o.id}`, `Nama: ${o.nama}`, '', ...isi, '', ...jadwal, '',
+    ...(o.status === 'Batal' ? ['Pesanan DIBATALKAN', `Sudah dibayar: ${rp(dibayar(o))}`]
+      : [`Harga: ${rp(o.total)}`, ...(o.denda ? [`Denda: ${rp(o.denda)}${o.ketDenda ? ' (' + o.ketDenda + ')' : ''}`] : []), `Sudah dibayar: ${rp(dibayar(o))}`, uang]), '', 'Terima kasih.'];
+  else if (macam === 'ingat') baris = [`Halo ${o.nama}, kami mengingatkan pesanan ${JENIS[o.jenis]} kamu.`, '',
+    ...(o.status === 'Dibawa' ? [o.selesai < hariIni() ? `Alat seharusnya kembali ${tgl(o.selesai)}. Mohon segera dikembalikan ya.` : `Jadwal pengembalian alat: ${tgl(o.selesai)}.`, ...isi]
+      : o.status === 'Dipesan' ? [...jadwal, ...isi] : jadwal), ...(kurang ? ['', uang] : []), '', 'Terima kasih.'];
+  else baris = [`Halo ${o.nama}, sisa tagihan pesanan ${JENIS[o.jenis]} (${tgl(o.mulai)}) sebesar ${rp(kurang)}.`, 'Mohon konfirmasi setelah membayar. Terima kasih.'];
+  return baris.join('\n');
+}
+const tombolWa = (macam, teks) => `<a class="btn" data-wa="${macam}" href="#" target="_blank" rel="noopener">${teks}</a> `;
+function waktunyaIngat(o){
+  if (!aktif(o) || o.status === 'Kembali') return false;
+  const besok = new Date(Date.parse(hariIni()) + 864e5).toISOString().slice(0, 10);
+  return (o.status === 'Dipesan' ? o.mulai : o.selesai) <= besok;
+}
+
+function mulai(){
+  const r = indexedDB.open('kasirku', 1);
+  r.onupgradeneeded = () => r.result.createObjectStore('s');
+  r.onsuccess = () => {
+    db = r.result;
+    const g = db.transaction('s').objectStore('s').get('data');
+    g.onsuccess = () => { if (g.result) data = g.result; gambar(); };
+  };
+  r.onerror = () => $('#isi').textContent = 'Penyimpanan tidak bisa dibuka. Jangan pakai mode samaran.';
+}
+function simpan(){
+  const t = db.transaction('s', 'readwrite');
+  t.objectStore('s').put(data, 'data');
+  t.onabort = () => alert('Gagal menyimpan. Memori HP mungkin penuh.');
+}
+
+const lama = o => Math.max(1, Math.round((new Date(o.selesai) - new Date(o.mulai)) / 864e5));
+const totalDraf = () => draf.jenis === 'sewa'
+  ? data.produk.reduce((a, p) => a + (draf.items[p.id] || 0) * p.harga, 0) * lama(draf)
+  : Number(draf.harga) || 0;
+const tagihan = o => o.status === 'Batal' ? dibayar(o) : o.total + (o.denda || 0);
+const dibayar = o => o.bayar.reduce((a, b) => a + b.jml, 0);
+const sisa = o => tagihan(o) - dibayar(o);
+const aktif = o => o.status !== 'Batal' && o.status !== 'Selesai';
+// stok terpakai pada rentang tanggal; alat yang telat kembali tetap dihitung keluar
+function terpakai(pid, a, b){
+  return data.pesanan.filter(o => o.jenis === 'sewa' && aktif(o)).filter(o => {
+    const akhir = o.status === 'Dibawa' && o.selesai < hariIni() ? '9999-12-31' : o.selesai;
+    return o.mulai <= b && akhir >= a;
+  }).reduce((n, o) => n + o.items.filter(i => i.pid === pid).reduce((x, i) => x + i.qty, 0), 0);
+}
+
+const f = (label, nama, nilai, tipe = 'text') => `<label>${label}<input name="${nama}" type="${tipe}" value="${esc(nilai)}" ${tipe === 'number' ? 'min="0" inputmode="numeric"' : ''}></label>`;
+const area = (label, nama, nilai) => `<label>${label}<textarea name="${nama}" rows="2">${esc(nilai)}</textarea></label>`;
+const pilih = (nama, opsi, nilai) => `<select name="${nama}">${opsi.map(([v, t]) => `<option value="${v}" ${v === nilai ? 'selected' : ''}>${t}</option>`).join('')}</select>`;
+const foto = (label, nama, isi) => `<label>${label}<input type="file" accept="image/*" data-foto="${nama}"></label>${isi ? `<img src="${esc(isi)}" alt="${label}">` : ''}`;
+const cara = v => `<label>Cara bayar${pilih('cara', [['Tunai','Tunai'],['Transfer','Transfer'],['QRIS','QRIS']], v)}</label>`;
+
+function kasir(){
+  const d = draf, sewa = d.jenis === 'sewa';
+  let h = `<label>Jenis pesanan${pilih('jenis', Object.entries(JENIS), d.jenis)}</label>`
+    + f('Nama pelanggan', 'nama', d.nama) + f('No. WhatsApp', 'wa', d.wa, 'tel')
+    + f(sewa ? 'Tanggal ambil' : 'Tanggal berangkat / acara', 'mulai', d.mulai, 'date')
+    + f(sewa ? 'Tanggal kembali' : 'Tanggal selesai', 'selesai', d.selesai, 'date');
+  if (sewa) {
+    h += `<h2>Alat (${lama(d)} hari)</h2>` + (data.produk.length ? data.produk.map(p => {
+      const ada = p.stok - terpakai(p.id, d.mulai, d.selesai);
+      return `<div class="card row"><span>${esc(p.nama)}<br><small>milik ${esc(p.pemilik) || '-'} · ${rp(p.harga)}/hari · tersedia ${ada}</small></span>
+        <span><button class="alt" data-a="kurang" data-id="${p.id}">−</button> <b>${d.items[p.id] || 0}</b> <button data-a="tambah" data-id="${p.id}">+</button></span></div>`;
+    }).join('') : '<div class="card">Belum ada alat. Tambahkan di menu Lainnya.</div>')
+    + f('Jaminan (jenisnya saja, mis. KTP atau SIM)', 'jaminan', d.jaminan)
+    + area('Kondisi alat sebelum disewa', 'sebelum', d.sebelum)
+    + foto('Foto bukti ambil', 'fotoAmbil', d.fotoAmbil);
+  } else {
+    h += f('Jumlah orang', 'orang', d.orang, 'number') + f('Harga total', 'harga', d.harga, 'number')
+      + area('Sudah termasuk (include)', 'include', d.include) + barisKru(d.kru);
+  }
+  return h + f('Biaya operasional', 'biaya', d.biaya, 'number')
+    + `<h2>Total: <span id="total">${rp(totalDraf())}</span></h2>`
+    + f('Dibayar sekarang (DP / lunas)', 'dp', d.dp, 'number') + cara(d.cara)
+    + '<p><button data-a="pesan">Simpan pesanan</button></p>';
+}
+
+const kartu = o => `<div class="card" data-a="detail" data-id="${o.id}"><div class="row"><b>${esc(o.nama)}</b><span>${o.status}</span></div>
+  <small>${JENIS[o.jenis]} · ${o.mulai} s.d. ${o.selesai}</small><div class="row"><span>${rp(tagihan(o))}</span><small>${sisa(o) > 0 ? 'Kurang ' + rp(sisa(o)) : 'Lunas'}</small></div>
+  ${o.status === 'Dibawa' && o.selesai < hariIni() ? '<b style="color:#b23b2a">Terlambat kembali</b>' : waktunyaIngat(o) ? '<b style="color:#a86a00">Perlu diingatkan</b>' : ''}</div>`;
+
+function detail(o){
+  const sewa = o.jenis === 'sewa';
+  let h = `<button class="alt" data-a="tutup">← Kembali</button><h2>${esc(o.nama)} · ${o.status}</h2>
+    <div class="card">${JENIS[o.jenis]}<br>${o.mulai} s.d. ${o.selesai}<br>WA: ${esc(o.wa) || '-'}<br>`
+    + (sewa ? o.items.map(i => `${i.qty}x ${esc(i.nama)} @ ${rp(i.harga)}`).join('<br>') + `<br>Jaminan: ${esc(o.jaminan) || '-'}`
+            : `${o.orang} orang<br>Include: ${esc(o.include) || '-'}${o.tim ? '<br>Tim: ' + esc(o.tim) : ''}`)
+    + `<br>Harga: ${rp(o.total)}<br>Denda: ${rp(o.denda)}<br>Dibayar: ${rp(dibayar(o))}<br><b>${sisa(o) > 0 ? 'Kurang ' + rp(sisa(o)) : 'Lunas'}</b><br>
+    <small>${o.bayar.map(b => `${b.tgl} ${b.cara} ${rp(b.jml)}`).join('<br>')}</small></div>`;
+  h += '<h2>Kirim ke WhatsApp</h2>' + f('No. WhatsApp pelanggan', 'wa', o.wa, 'tel') + '<p>' + tombolWa('nota', 'Kirim nota')
+    + (aktif(o) && o.status !== 'Kembali' ? tombolWa('ingat', 'Kirim pengingat') : '') + (o.status !== 'Batal' && sisa(o) > 0 ? tombolWa('tagih', 'Tagih sisa') : '') + '</p>';
+  if (sewa) h += '<h2>Ambil & kembali</h2>' + area('Kondisi sebelum disewa', 'sebelum', o.sebelum) + foto('Foto bukti ambil', 'fotoAmbil', o.fotoAmbil)
+    + area('Kondisi setelah disewa', 'sesudah', o.sesudah) + foto('Foto bukti pengembalian', 'fotoKembali', o.fotoKembali)
+    + f('Denda', 'denda', o.denda, 'number') + area('Alasan denda', 'ketDenda', o.ketDenda)
+    + `<label>Denda diberikan ke<select name="dendaKe">${['', ...new Set(o.items.map(i => i.pemilik).filter(Boolean))].map(n => `<option value="${esc(n)}" ${n === (o.dendaKe || '') ? 'selected' : ''}>${esc(n) || 'Dibagi seperti biasa'}</option>`).join('')}</select></label>`;
+  else h += area('Include', 'include', o.include) + barisKru(o.kru || []);
+  h += f('Biaya operasional', 'biaya', o.biaya, 'number') + rincian(o) + '<p><button class="alt" data-a="segarkan">Hitung ulang</button></p>';
+  if (sisa(o) > 0 && o.status !== 'Batal') h += '<h2>Terima pembayaran</h2>' + f('Jumlah', 'jml', sisa(o), 'number') + cara('Tunai') + '<p><button data-a="bayar">Catat pembayaran</button></p>';
+  if (aktif(o)) {
+    const lanjut = o.status === 'Dipesan' ? (sewa ? 'Dibawa' : 'Berjalan') : (sewa ? 'Kembali' : 'Selesai');
+    h += `<p><button data-a="status" data-s="${lanjut}">Tandai: ${lanjut}</button> ${o.status === 'Dipesan' ? '<button class="red" data-a="status" data-s="Batal">Batalkan</button>' : ''}</p>`;
+  } else if (o.status === 'Selesai') h += '<p><small>Pesanan selesai.</small></p>';
+  if (o.status === 'Kembali') h += '';
+  return h;
+}
+
+function laporan(){
+  const bln = draf.bulan || hariIni().slice(0, 7);
+  const masuk = data.pesanan.reduce((a, o) => a + o.bayar.filter(b => b.tgl.startsWith(bln)).reduce((x, b) => x + b.jml, 0), 0);
+  const list = data.pesanan.filter(o => o.mulai.startsWith(bln));
+  const jadi = list.filter(beres), semua = jadi.map(bagi), jumlah = k => rp(semua.reduce((a, x) => a + x[k], 0));
+  const orang = {};
+  semua.forEach(x => Object.entries(x.orang).forEach(([n, v]) => orang[n] = (orang[n] || 0) + v));
+  return f('Bulan', 'bulan', bln, 'month') + baris('Uang masuk bulan ini', rp(masuk))
+    + '<h2>Pembagian (pesanan selesai & lunas, jadwal bulan ini)</h2>' + baris('Total pendapatan', rp(jadi.reduce((a, o) => a + tagihan(o), 0)))
+    + baris('Biaya operasional', jumlah('biaya')) + baris('Bagian pemilik alat', jumlah('pemilik')) + baris('Fee tim', jumlah('fee'))
+    + baris('Tabungan', jumlah('tabung')) + baris('Kas usaha', jumlah('kas'))
+    + '<h2>Harus dibayar per orang</h2>' + (Object.entries(orang).map(([n, v]) => baris(esc(n), rp(v))).join('') || '<div class="card">Belum ada.</div>')
+    + '<h2>Belum dibayar pelanggan</h2>' + baris('Sisa tagihan', rp(list.filter(o => o.status !== 'Batal').reduce((a, o) => a + Math.max(0, sisa(o)), 0)))
+    + '<h2>Pendapatan per usaha</h2>' + Object.entries(JENIS).map(([k, n]) => baris(n, rp(jadi.filter(o => o.jenis === k).reduce((a, o) => a + tagihan(o), 0)))).join('');
+}
+
+function lainnya(){
+  return '<h2>Tambah / ubah alat</h2>' + f('Nama alat (nama & pemilik sama = ubah)', 'pnama', '') + f('Pemilik alat', 'pemilik', '') + f('Harga sewa per hari', 'pharga', '', 'number') + f('Jumlah stok', 'pstok', '', 'number')
+    + '<p><button data-a="alat">Simpan alat</button></p>'
+    + data.produk.map(p => `<div class="card row"><span>${esc(p.nama)}<br><small>milik ${esc(p.pemilik) || '-'} · ${rp(p.harga)}/hari · stok ${p.stok} · keluar hari ini ${terpakai(p.id, hariIni(), hariIni())}</small></span><button class="red" data-a="hapus" data-id="${p.id}">Hapus</button></div>`).join('')
+    + '<h2>Tabungan</h2>' + f('Persen ditabung dari sisa (berlaku untuk pesanan baru)', 'tabungPct', data.tabungPct, 'number')
+    + '<h2>Cadangan data</h2><p><button data-a="cadang">Unduh cadangan</button></p>' + f('Pulihkan dari file cadangan', 'pulih', '', 'file');
+}
+
+function gambar(){
+  const o = data.pesanan.find(x => x.id === buka);
+  $('#isi').innerHTML = o ? detail(o) : tab === 'kasir' ? kasir() : tab === 'laporan' ? laporan() : tab === 'lainnya' ? lainnya()
+    : (data.pesanan.length ? data.pesanan.slice().reverse().map(kartu).join('') : '<div class="card">Belum ada pesanan.</div>');
+  document.querySelectorAll('nav button').forEach(b => b.classList.toggle('on', b.dataset.t === tab));
+}
+
+const nilai = n => $(`[name="${n}"]`)?.value ?? '';
+const angka = n => Math.max(0, Number(nilai(n)) || 0);
+
+const aksi = {
+  tambah(id){ const p = data.produk.find(x => x.id === id), n = draf.items[id] || 0;
+    if (n >= p.stok - terpakai(id, draf.mulai, draf.selesai)) return alert('Stok tidak cukup untuk tanggal itu'); draf.items[id] = n + 1; },
+  kurang(id){ if (draf.items[id]) draf.items[id]--; },
+  pesan(){
+    const d = draf, sewa = d.jenis === 'sewa', total = totalDraf(), dp = Number(d.dp) || 0;
+    if (!d.nama.trim()) return alert('Isi nama pelanggan');
+    if (!d.mulai || !d.selesai || d.selesai < d.mulai) return alert('Periksa tanggalnya');
+    const items = sewa ? data.produk.filter(p => d.items[p.id]).map(p => ({pid:p.id, nama:p.nama, pemilik:p.pemilik || '', harga:p.harga, qty:d.items[p.id]})) : [];
+    if (sewa && !items.length) return alert('Pilih alat dulu');
+    if (items.some(i => i.qty > data.produk.find(p => p.id === i.pid).stok - terpakai(i.pid, d.mulai, d.selesai))) return alert('Stok tidak cukup untuk tanggal itu');
+    if (!(total > 0)) return alert('Total masih nol');
+    if (!sewa && d.kru.some(k => !k.nama.trim() && Number(k.fee))) return alert('Isi nama untuk setiap fee');
+    if (dp < 0 || dp > total) return alert('Pembayaran tidak boleh melebihi total');
+    data.pesanan.push({...d, kru:sewa ? [] : d.kru.filter(k => k.nama.trim()), tabungPct:data.tabungPct, items, total, id:Date.now(), status:'Dipesan', denda:0, sesudah:'', fotoKembali:'', ketDenda:'', biaya:Number(d.biaya) || 0,
+      bayar: dp ? [{tgl:hariIni(), jml:dp, cara:d.cara}] : []});
+    simpan(); draf = baru(d.jenis); tab = 'riwayat'; buka = data.pesanan.at(-1).id;
+  },
+  detail(id){ buka = id; },
+  tutup(){ buka = null; },
+  bayar(){ const o = data.pesanan.find(x => x.id === buka), jml = angka('jml');
+    if (!jml || jml > sisa(o)) return alert('Jumlah tidak sesuai'); o.bayar.push({tgl:hariIni(), jml, cara:nilai('cara')}); simpan(); },
+  status(id, s){ const o = data.pesanan.find(x => x.id === buka);
+    if (s === 'Batal' && !confirm('Batalkan pesanan? Uang yang sudah masuk tetap tercatat.')) return;
+    if (s === 'Kembali' && sisa(o) > 0 && !confirm('Masih ada kekurangan ' + rp(sisa(o)) + '. Tetap tandai kembali?')) return;
+    o.status = s; simpan(); },
+  tambahKru(){ const o = data.pesanan.find(x => x.id === buka); if (o) { (o.kru ||= []).push({nama:'', fee:''}); simpan(); } else draf.kru.push({nama:'', fee:''}); },
+  kurangKru(i){ const o = data.pesanan.find(x => x.id === buka); (o ? o.kru : draf.kru).splice(i, 1); if (o) simpan(); },
+  segarkan(){},
+  alat(){ const pemilik = nilai('pemilik').trim(), nama = nilai('pnama').trim(), harga = angka('pharga'), stok = Math.floor(angka('pstok'));
+    if (!nama || !harga) return alert('Isi nama dan harga');
+    const p = data.produk.find(x => x.nama.toLowerCase() === nama.toLowerCase() && (!x.pemilik || x.pemilik.toLowerCase() === pemilik.toLowerCase()));
+    if (p) Object.assign(p, {pemilik, harga, stok}); else data.produk.push({id:Date.now(), nama, pemilik, harga, stok}); simpan(); },
+  hapus(id){ if (data.pesanan.some(o => aktif(o) && o.items.some(i => i.pid === id))) return alert('Alat masih dipakai di pesanan aktif');
+    if (confirm('Hapus alat ini?')) { data.produk = data.produk.filter(p => p.id !== id); delete draf.items[id]; simpan(); } },
+  cadang(){ const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([JSON.stringify(data)], {type:'application/json'}));
+    a.download = 'cadangan-kasirku-' + hariIni() + '.json'; a.click(); }
+};
+
+$('#isi').onclick = e => {
+  const w = e.target.closest('[data-wa]');
+  if (w) {
+    const o = data.pesanan.find(x => x.id === buka), n = nomorWa(o.wa);
+    if (!n) { e.preventDefault(); return alert('Isi nomor WhatsApp pelanggan dulu'); }
+    w.href = `https://wa.me/${n}?text=${encodeURIComponent(pesanWa(o, w.dataset.wa))}`; return;
+  }
+  const el = e.target.closest('[data-a]'); if (!el) return;
+  const pindah = el.dataset.a === 'detail' || el.dataset.a === 'tutup';
+  aksi[el.dataset.a](Number(el.dataset.id), el.dataset.s);
+  const y = buka && el.dataset.a === 'pesan' ? 0 : scrollY; gambar(); scrollTo(0, pindah ? 0 : y);
+};
+// ketikan disimpan ke draf / pesanan supaya tidak hilang saat layar digambar ulang
+$('#isi').oninput = e => {
+  const el = e.target, n = el.name;
+  if (el.dataset.kru) {
+    const o = data.pesanan.find(x => x.id === buka);
+    (o ? o.kru : draf.kru)[el.dataset.kru][el.dataset.k] = el.value; if (o) simpan(); return;
+  }
+  if (!n || el.type === 'file') return;
+  if (buka) {
+    const o = data.pesanan.find(x => x.id === buka);
+    if (['wa','sebelum','sesudah','ketDenda','include','dendaKe'].includes(n)) o[n] = el.value;
+    else if (n === 'denda' || n === 'biaya') o[n] = Math.max(0, Number(el.value) || 0);
+    else return;
+    simpan();
+  } else if (tab === 'kasir') { draf[n] = el.value; if ($('#total')) $('#total').textContent = rp(totalDraf()); }
+  else if (n === 'tabungPct') { data.tabungPct = Math.min(100, Math.max(0, Number(el.value) || 0)); simpan(); }
+};
+$('#isi').onchange = e => {
+  const el = e.target;
+  if (el.dataset.foto && el.files[0]) {
+    const tujuan = buka ? data.pesanan.find(x => x.id === buka) : draf, simpanJuga = !!buka;
+    const img = new Image();
+    img.onload = () => {
+      const s = Math.min(1, 900 / Math.max(img.width, img.height)), c = document.createElement('canvas');
+      c.width = img.width * s; c.height = img.height * s; c.getContext('2d').drawImage(img, 0, 0, c.width, c.height);
+      tujuan[el.dataset.foto] = c.toDataURL('image/jpeg', .7); if (simpanJuga) simpan(); gambar();
+    };
+    img.onerror = () => alert('Foto tidak bisa dibaca');
+    img.src = URL.createObjectURL(el.files[0]);
+  } else if (el.name === 'pulih' && el.files[0]) {
+    el.files[0].text().then(t => {
+      const d = JSON.parse(t);
+      if (!Array.isArray(d.produk) || !Array.isArray(d.pesanan)) throw 0;
+      if (confirm('Data sekarang akan diganti isi cadangan. Lanjut?')) { data = d; simpan(); gambar(); }
+    }).catch(() => alert('File cadangan tidak valid'));
+  } else if (['jenis','mulai','selesai','bulan'].includes(el.name) && !buka) {
+    draf[el.name] = el.value; if (el.name !== 'bulan') draf.items = {}; gambar();
+  }
+};
+document.querySelectorAll('nav button').forEach(b => b.onclick = () => { tab = b.dataset.t; buka = null; gambar(); scrollTo(0, 0); });
+mulai();
+</script>
+</body>
+</html>
